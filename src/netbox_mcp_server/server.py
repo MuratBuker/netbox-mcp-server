@@ -2,18 +2,27 @@ import argparse
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
+import re
 import sys
-from typing import Annotated, Any
-from urllib.parse import urlsplit
+import time
+from itertools import islice
+from typing import Annotated, Any, Literal
+from urllib.parse import urlparse, urlsplit
 
-import httpx
+import httpx2
 from fastmcp import FastMCP
 from fastmcp.server.auth import AccessToken, TokenVerifier
+from fastmcp.server.dependencies import get_access_token
 from pydantic import BeforeValidator, Field, SecretStr
+from starlette.authentication import AuthenticationError
 from starlette.middleware import Middleware
+from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import HTTPConnection
+from starlette.responses import JSONResponse, Response
 
 from netbox_mcp_server.config import Settings, configure_logging
 from netbox_mcp_server.netbox_client import NetBoxRestClient
@@ -65,6 +74,16 @@ def parse_cli_args() -> dict[str, Any]:
         "--cors-origins",
         action="append",
         help="CORS origins (repeat flag). Use * to allow any origin (default: none)",
+    )
+    parser.add_argument(
+        "--token-passthrough",
+        action="store_true",
+        default=None,
+        dest="token_passthrough",
+        help=(
+            "Use each HTTP client's own NetBox token (sent as 'Authorization: Bearer "
+            "<token>') instead of a shared NETBOX_TOKEN (default: off)"
+        ),
     )
     parser.add_argument(
         "--mcp-auth-token",
@@ -125,6 +144,8 @@ def parse_cli_args() -> dict[str, Any]:
         overlay["cors_origins"] = args.cors_origins
     if args.mcp_auth_token is not None:
         overlay["mcp_auth_token"] = args.mcp_auth_token
+    if args.token_passthrough is not None:
+        overlay["token_passthrough"] = args.token_passthrough
     if args.verify_ssl is not None:
         overlay["verify_ssl"] = args.verify_ssl
     if args.enable_plugin_discovery is not None:
@@ -181,6 +202,141 @@ def build_http_auth(token: SecretStr | None) -> TokenVerifier | None:
     return BearerTokenVerifier(token.get_secret_value())
 
 
+# How long NetBox's answer for an accepted passthrough token is remembered
+TOKEN_CACHE_SECONDS = 60.0
+
+# Printable ASCII without spaces; covers v1 (40 chars) and v2 (nbt_<key>.<token>) tokens
+_TOKEN_PATTERN = re.compile(r"[\x21-\x7e]{1,256}")
+
+
+class NetBoxUnavailableError(AuthenticationError):
+    """NetBox could not be reached to check a passthrough token."""
+
+
+def _netbox_unavailable_response(conn: HTTPConnection, exc: AuthenticationError) -> Response:
+    """Answer 503 instead of 401 so clients do not discard a token that may be fine."""
+    return JSONResponse(
+        {"error": "temporarily_unavailable", "error_description": str(exc)},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )
+
+
+def passthrough_warnings(settings: Settings) -> list[str]:
+    """
+    Return warnings for passthrough setups that would expose users' NetBox tokens.
+
+    Args:
+        settings: The effective server settings
+
+    Returns:
+        Warning messages, empty when the setup looks safe
+    """
+    warnings = []
+    url = urlparse(str(settings.netbox_url))
+    host = url.hostname or ""
+    try:
+        loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = False
+    if url.scheme == "http" and not loopback:
+        warnings.append("NETBOX_URL uses plain HTTP: every user's NetBox token is sent unencrypted")
+    if not settings.verify_ssl:
+        warnings.append(
+            "VERIFY_SSL is off: anyone able to intercept traffic to NetBox can read users' tokens"
+        )
+    return warnings
+
+
+class NetBoxTokenVerifier(TokenVerifier):
+    """Accept a bearer only if NetBox accepts it as an API token.
+
+    Used in token passthrough mode. The bearer is the caller's own NetBox token,
+    checked against NetBox (authentication-check, or users/config on NetBox < 4.5).
+    Tool calls then use the same token, so NetBox applies that user's permissions to
+    every request.
+
+    Accepted tokens are cached for TOKEN_CACHE_SECONDS to avoid an extra NetBox call per
+    MCP request. A token revoked within that window still passes this check, but
+    NetBox rejects the tool calls made with it, so no access is gained.
+
+    If NetBox cannot be reached, the request gets 503 rather than 401.
+    """
+
+    def __init__(self, client: NetBoxRestClient) -> None:
+        super().__init__()
+        self._client = client
+        # sha256(token) -> (expires at, access token); hashed keys avoid holding raw tokens.
+        self._cache: dict[bytes, tuple[float, AccessToken]] = {}
+
+    def get_middleware(self) -> list:
+        """Use FastMCP's auth middleware, but answer 503 when NetBox is unreachable."""
+        return [
+            Middleware(m.cls, *m.args, **m.kwargs, on_error=_netbox_unavailable_response)
+            if m.cls is AuthenticationMiddleware
+            else m
+            for m in super().get_middleware()
+        ]
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        """
+        Return an AccessToken naming the NetBox user, or None to reject.
+
+        Raises:
+            NetBoxUnavailableError: If NetBox is unreachable or failing
+        """
+        # The bearer is attacker-controlled; only send NetBox something that could
+        # be a token, so garbage costs no NetBox call and is never put in a header.
+        if not _TOKEN_PATTERN.fullmatch(token):
+            return None
+
+        key = hashlib.sha256(token.encode()).digest()
+        now = time.monotonic()
+        cached = self._cache.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+
+        logger = logging.getLogger(__name__)
+        try:
+            # users/config also requires a valid token, but has no username;
+            # it covers NetBox < 4.5, which lacks authentication-check.
+            user = await asyncio.to_thread(
+                self._client.with_token(token).get,
+                "authentication-check",
+                fallback_endpoint="users/config",
+            )
+        except httpx2.HTTPStatusError as e:
+            status = e.response.status_code
+            if status == 429 or status >= 500:
+                logger.warning(f"NetBox token check failed with HTTP {status}")
+                raise NetBoxUnavailableError(f"NetBox returned HTTP {status}") from e
+            if status not in (401, 403):
+                logger.warning(f"NetBox token check failed with HTTP {status}")
+            return None
+        except httpx2.HTTPError as e:
+            logger.warning(f"NetBox token check failed: {e!r}")
+            raise NetBoxUnavailableError("NetBox could not be reached") from e
+
+        username = user.get("username", "unknown")
+        # MCP binds each session to (client_id, subject), so the subject must be
+        # unique per user. users/config has no user ID; fall back to the token hash.
+        if "id" in user:
+            subject = f"netbox-user:{user['id']}"
+        else:
+            subject = f"netbox-token:{hashlib.sha256(token.encode()).hexdigest()}"
+        access_token = AccessToken(
+            token=token,
+            client_id=username,
+            subject=subject,
+            scopes=[],
+            claims={"netbox_user": username},
+        )
+        # Drop expired entries so the cache cannot grow without bound
+        self._cache = {k: v for k, v in self._cache.items() if v[0] > now}
+        self._cache[key] = (now + TOKEN_CACHE_SECONDS, access_token)
+        return access_token
+
+
 # Default object types for global search
 DEFAULT_SEARCH_TYPES = [
     "dcim.device",  # Most common search target
@@ -205,7 +361,29 @@ DEFAULT_CHANGELOG_FIELDS = [
 ]
 
 mcp = FastMCP("NetBox")
-netbox = None
+netbox: NetBoxRestClient | None = None
+token_passthrough = False
+
+
+def get_netbox_client() -> NetBoxRestClient:
+    """
+    Return the NetBox client to use for the current tool call.
+
+    In token passthrough mode this is a client using the caller's own NetBox token,
+    so NetBox applies that user's permissions. Otherwise it is the shared client.
+
+    Raises:
+        PermissionError: In passthrough mode, if the request carries no token
+        RuntimeError: If called before main() has created the client
+    """
+    if netbox is None:
+        raise RuntimeError("NetBox client is not initialized")
+    if not token_passthrough:
+        return netbox
+    access_token = get_access_token()
+    if access_token is None:
+        raise PermissionError("No NetBox token on this request")
+    return netbox.with_token(access_token.token)
 
 
 def compact(data: Any) -> Any:
@@ -514,7 +692,7 @@ def netbox_get_objects(
             params["ordering"] = ordering
 
     # Make API call
-    page = compact_page(netbox.get(endpoint, params=params, fallback_endpoint=fallback))
+    page = compact_page(get_netbox_client().get(endpoint, params=params, fallback_endpoint=fallback))
     if fields and any("." in field for field in fields):
         page["results"] = [select_fields(obj, fields) for obj in page["results"]]
     return page
@@ -575,7 +753,7 @@ def netbox_get_object_by_id(
     if brief:
         params["brief"] = "1"
 
-    obj = compact(netbox.get(full_endpoint, params=params, fallback_endpoint=full_fallback))
+    obj = compact(get_netbox_client().get(full_endpoint, params=params, fallback_endpoint=full_fallback))
     if fields and any("." in field for field in fields):
         obj = select_fields(obj, fields)
     return obj
@@ -669,7 +847,7 @@ def netbox_get_changelogs(
     if fields:
         params["fields"] = ",".join(fields)
 
-    return compact_page(netbox.get(endpoint, params=params))
+    return compact_page(get_netbox_client().get(endpoint, params=params))
 
 
 @mcp.tool(
@@ -741,6 +919,7 @@ def netbox_search_objects(
             raise ValueError(f"Invalid object_type '{obj_type}'. Must be one of:\n{valid_types}")
 
     results = {obj_type: [] for obj_type in search_types}
+    client = get_netbox_client()
 
     # Build results dictionary (error-resilient)
     for obj_type in search_types:
@@ -751,7 +930,7 @@ def netbox_search_objects(
                 params["fields"] = ",".join(fields)
             else:
                 params["brief"] = "1"
-            response = netbox.get(endpoint, params=params, fallback_endpoint=fallback)
+            response = client.get(endpoint, params=params, fallback_endpoint=fallback)
             # Extract results array from paginated response
             results[obj_type] = compact(response.get("results", []))
         except Exception:  # noqa: S112 - intentional error-resilient search
@@ -759,6 +938,90 @@ def netbox_search_objects(
             # results[obj_type] already has empty list
             continue
 
+    return results
+
+
+@mcp.tool(annotations={"readOnlyHint": True})
+def netbox_get_available_prefixes(
+    parent_id: int,
+    prefix_length: Annotated[int | None, Field(ge=0, le=128)] = None,
+    vrf_id: int | Literal["global"] | None = None,
+    limit: Annotated[int, Field(default=5, ge=1, le=100)] = 5,
+) -> list[dict]:
+    """
+    Find space inside a prefix that is not covered by a child prefix. Read-only.
+
+    Only child prefixes are considered. IP addresses and IP ranges assigned directly
+    under the parent are not subtracted, so check ipam.ipaddress and ipam.iprange
+    (e.g. with the "parent" filter) before treating a candidate as empty.
+
+    Args:
+        parent_id: ID of the parent prefix (ipam.prefix)
+        prefix_length: Optional mask length (e.g. 26). When set, free blocks too small
+                       are dropped and the rest are split into candidates of this size.
+                       When omitted, free blocks are returned as NetBox reports them
+                       (maximal blocks, e.g. 10.0.4.0/22).
+        vrf_id: Optional VRF check. Pass a VRF ID, or "global" for the global table.
+                The call fails if the parent prefix is in a different VRF.
+        limit: Max number of items returned (default 5, max 100)
+
+    VRF handling: free space is computed only against child prefixes in the same VRF as
+    the parent prefix. The same CIDR often exists globally and in VRFs, so look up the
+    parent ID with its VRF and pass vrf_id to avoid answering for the wrong routing table:
+
+        # Parent in VRF 5
+        prefixes = netbox_get_objects("ipam.prefix", {"prefix": "10.0.0.0/16", "vrf_id": 5}, fields=["id"])
+        netbox_get_available_prefixes(parent_id=prefixes["results"][0]["id"], vrf_id=5, prefix_length=26)
+
+        # Parent in the global table: the filter takes "null", this tool takes "global"
+        prefixes = netbox_get_objects("ipam.prefix", {"prefix": "10.0.0.0/16", "vrf_id": "null"}, fields=["id"])
+        netbox_get_available_prefixes(parent_id=prefixes["results"][0]["id"], vrf_id="global", prefix_length=26)
+
+    Returns:
+        List of {"family", "prefix", "vrf"} items. An empty list means there is no
+        free space of that size.
+    """
+    endpoint, fallback = _get_endpoint_info("ipam.prefix")
+    client = get_netbox_client()
+
+    if vrf_id is not None:
+        parent = client.get(
+            endpoint,
+            id=parent_id,
+            params={"fields": "id,prefix,vrf"},
+            fallback_endpoint=fallback,
+        )
+        parent_vrf = parent.get("vrf")
+        actual = parent_vrf.get("id") if parent_vrf else None
+        expected = None if vrf_id == "global" else vrf_id
+        if actual != expected:
+            actual_desc = f"VRF {actual}" if actual is not None else "the global table"
+            expected_desc = "the global table" if expected is None else f"VRF {expected}"
+            raise ValueError(
+                f"Prefix {parent_id} ({parent.get('prefix')}) belongs to {actual_desc}, "
+                f"not {expected_desc}."
+            )
+
+    blocks = client.get(
+        f"{endpoint}/{parent_id}/available-prefixes",
+        fallback_endpoint=f"{fallback}/{parent_id}/available-prefixes" if fallback else None,
+    )
+
+    if prefix_length is None:
+        return blocks[:limit]
+
+    results: list[dict] = []
+    for block in blocks:
+        network = ipaddress.ip_network(block["prefix"], strict=False)
+        if prefix_length < network.prefixlen or prefix_length > network.max_prefixlen:
+            continue
+        remaining = limit - len(results)
+        for subnet in islice(network.subnets(new_prefix=prefix_length), remaining):
+            results.append(
+                {"family": block.get("family"), "prefix": str(subnet), "vrf": block.get("vrf")}
+            )
+        if len(results) >= limit:
+            break
     return results
 
 
@@ -851,7 +1114,7 @@ def discover_plugin_types(client: NetBoxRestClient) -> dict[str, dict[str, str]]
                 break
             offset += len(results)
 
-    except (httpx.HTTPError, ValueError, KeyError) as e:
+    except (httpx2.HTTPError, ValueError, KeyError) as e:
         logger.warning(f"Plugin discovery failed, continuing with core types only: {e}")
         return {}
 
@@ -875,7 +1138,7 @@ async def _update_tool_descriptions() -> None:
     """
     type_list = "\n".join(f"- {t}" for t in sorted(NETBOX_OBJECT_TYPES.keys()))
     tool = await mcp.get_tool("netbox_get_objects")
-    if tool:
+    if tool and tool.description:
         # Replace the type list portion of the description
         desc = tool.description
         marker = "Valid object_type values:"
@@ -895,7 +1158,7 @@ async def _update_tool_descriptions() -> None:
 
 def main() -> None:
     """Main entry point for the MCP server."""
-    global netbox
+    global netbox, token_passthrough
 
     cli_overlay: dict[str, Any] = parse_cli_args()
 
@@ -935,7 +1198,7 @@ def main() -> None:
     try:
         netbox = NetBoxRestClient(
             url=str(settings.netbox_url),
-            token=settings.netbox_token.get_secret_value(),
+            token=settings.netbox_token.get_secret_value() if settings.netbox_token else None,
             verify_ssl=settings.verify_ssl,
         )
         logger.debug("NetBox client initialized successfully")
@@ -955,8 +1218,13 @@ def main() -> None:
             mcp.run(transport="stdio")
         elif settings.transport == "http":
             logger.info(f"Starting HTTP transport on {settings.host}:{settings.port}")
-            auth = build_http_auth(settings.mcp_auth_token)
-            if auth is not None:
+            if settings.token_passthrough:
+                token_passthrough = True
+                mcp.auth = NetBoxTokenVerifier(netbox)
+                logger.info("Token passthrough enabled: each client must send its own NetBox token")
+                for warning in passthrough_warnings(settings):
+                    logger.warning(warning)
+            elif (auth := build_http_auth(settings.mcp_auth_token)) is not None:
                 # FastMCP reads mcp.auth when it builds the HTTP app at run time,
                 # so this assignment wires it (the 401 tests verify enforcement).
                 mcp.auth = auth

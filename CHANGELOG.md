@@ -2,6 +2,150 @@
 
 <!-- version list -->
 
+## v1.5.0 (2026-12-02)
+
+### Bug Fixes
+
+- **deps**: Update dependency fastmcp to >=4.2.6,<5
+  ([#234](https://github.com/netboxlabs/netbox-mcp-server/pull/234),
+  [`b28673d`](https://github.com/netboxlabs/netbox-mcp-server/commit/b28673d29118b065dacee50369c2fa16a5f1f6a6))
+
+### Chores
+
+- **renovate**: Give fastmcp its own update group
+  ([#230](https://github.com/netboxlabs/netbox-mcp-server/pull/230),
+  [`9b6fdbb`](https://github.com/netboxlabs/netbox-mcp-server/commit/9b6fdbba133d63d238856956cedf8ffb947d1e8a))
+
+### Documentation
+
+- Correct the client license reference
+  ([#232](https://github.com/netboxlabs/netbox-mcp-server/pull/232),
+  [`285460e`](https://github.com/netboxlabs/netbox-mcp-server/commit/285460e119f5438eb34e86d48deef6718d88179b))
+
+- **tools**: Clarify available prefixes docstring
+  ([#231](https://github.com/netboxlabs/netbox-mcp-server/pull/231),
+  [`8e57fa2`](https://github.com/netboxlabs/netbox-mcp-server/commit/8e57fa2a3adc08c839763523b1ad9b50c6e770bd))
+
+### Features
+
+- **tools**: Add netbox_get_available_prefixes tool
+  ([#231](https://github.com/netboxlabs/netbox-mcp-server/pull/231),
+  [`8e57fa2`](https://github.com/netboxlabs/netbox-mcp-server/commit/8e57fa2a3adc08c839763523b1ad9b50c6e770bd))
+
+
+## v1.4.0 (2026-11-23)
+
+### Bug Fixes
+
+- **types**: Resolve ty type errors
+  ([#224](https://github.com/netboxlabs/netbox-mcp-server/pull/224),
+  [`629d7e0`](https://github.com/netboxlabs/netbox-mcp-server/commit/629d7e06e1f16469f24b79aa39fe067a7ecf03ae))
+
+### Chores
+
+- **deps**: Update actions/checkout action to v7
+  ([#226](https://github.com/netboxlabs/netbox-mcp-server/pull/226),
+  [`23de29a`](https://github.com/netboxlabs/netbox-mcp-server/commit/23de29a95f4867da329fb1201370ed800167dcf7))
+
+- **deps**: Update astral-sh/setup-uv action to v10
+  ([#227](https://github.com/netboxlabs/netbox-mcp-server/pull/227),
+  [`6f0de4b`](https://github.com/netboxlabs/netbox-mcp-server/commit/6f0de4bc55394af6b5c433ea1d97a1c263053ca0))
+
+- **deps**: Update non-major github actions
+  ([#225](https://github.com/netboxlabs/netbox-mcp-server/pull/225),
+  [`da63f24`](https://github.com/netboxlabs/netbox-mcp-server/commit/da63f243cdb3ebd2664ed352b682913bcfd4ff86))
+
+- **dev**: Switch to prek and add ty and typos hooks
+  ([#224](https://github.com/netboxlabs/netbox-mcp-server/pull/224),
+  [`629d7e0`](https://github.com/netboxlabs/netbox-mcp-server/commit/629d7e06e1f16469f24b79aa39fe067a7ecf03ae))
+
+- **ruff**: Target Python 3.11 to match requires-python
+  ([#224](https://github.com/netboxlabs/netbox-mcp-server/pull/224),
+  [`629d7e0`](https://github.com/netboxlabs/netbox-mcp-server/commit/629d7e06e1f16469f24b79aa39fe067a7ecf03ae))
+
+### Continuous Integration
+
+- Run ty as a local hook only, not in CI
+  ([#224](https://github.com/netboxlabs/netbox-mcp-server/pull/224),
+  [`629d7e0`](https://github.com/netboxlabs/netbox-mcp-server/commit/629d7e06e1f16469f24b79aa39fe067a7ecf03ae))
+
+### Features
+
+- **python**: Support Python 3.15 ([#223](https://github.com/netboxlabs/netbox-mcp-server/pull/223),
+  [`298b5b8`](https://github.com/netboxlabs/netbox-mcp-server/commit/298b5b86c38be759096713d5dab703a034f65e6f))
+
+
+## v1.3.1 (2026-11-23)
+
+### Bug Fixes
+
+- **deps**: Update non-major python dependencies
+  ([#221](https://github.com/netboxlabs/netbox-mcp-server/pull/221),
+  [`86edd13`](https://github.com/netboxlabs/netbox-mcp-server/commit/86edd13aadf7db8cdcfda9d42b738d30b448c915))
+
+### Chores
+
+- **docker**: Use uv image and copy only the venv into runtime stage
+  ([#222](https://github.com/netboxlabs/netbox-mcp-server/pull/222),
+  [`76c2e2d`](https://github.com/netboxlabs/netbox-mcp-server/commit/76c2e2d50c2a333dcdbd4edfe17b12bf461a70f8))
+
+
+## v1.3.0 (2026-11-20)
+
+### Bug Fixes
+
+- Bind passthrough sessions to the NetBox user and reject malformed tokens
+  ([#198](https://github.com/netboxlabs/netbox-mcp-server/pull/198),
+  [`f7807d2`](https://github.com/netboxlabs/netbox-mcp-server/commit/f7807d2ff168eb9179d4a0f42c0976f0005a03f3))
+
+### Chores
+
+- **deps**: Update actions/checkout action to v7
+  ([#171](https://github.com/netboxlabs/netbox-mcp-server/pull/171),
+  [`780ef0a`](https://github.com/netboxlabs/netbox-mcp-server/commit/780ef0a5d8fdc6283534e9d85619398ceb31f2c4))
+
+- **deps**: Update astral-sh/setup-uv action to v10
+  ([#178](https://github.com/netboxlabs/netbox-mcp-server/pull/178),
+  [`c258260`](https://github.com/netboxlabs/netbox-mcp-server/commit/c2582604a95e38664ac95518f3b53d00fa7b29c1))
+
+- **deps**: Update non-major github actions
+  ([#172](https://github.com/netboxlabs/netbox-mcp-server/pull/172),
+  [`5cba404`](https://github.com/netboxlabs/netbox-mcp-server/commit/5cba404608c40142b6a65310810024391ab5f6df))
+
+### Continuous Integration
+
+- Add PyPI publish workflow with Trusted Publisher OIDC
+  ([#148](https://github.com/netboxlabs/netbox-mcp-server/pull/148),
+  [`79f8044`](https://github.com/netboxlabs/netbox-mcp-server/commit/79f804400f4e79900f0addc6e03335c03e5589dd))
+
+- Dispatch PyPI publish from release-finalize and add package metadata
+  ([#148](https://github.com/netboxlabs/netbox-mcp-server/pull/148),
+  [`79f8044`](https://github.com/netboxlabs/netbox-mcp-server/commit/79f804400f4e79900f0addc6e03335c03e5589dd))
+
+- Harden PyPI publish and document installing from PyPI
+  ([#148](https://github.com/netboxlabs/netbox-mcp-server/pull/148),
+  [`79f8044`](https://github.com/netboxlabs/netbox-mcp-server/commit/79f804400f4e79900f0addc6e03335c03e5589dd))
+
+### Features
+
+- Add per-user NetBox token passthrough for the HTTP transport
+  ([#198](https://github.com/netboxlabs/netbox-mcp-server/pull/198),
+  [`f7807d2`](https://github.com/netboxlabs/netbox-mcp-server/commit/f7807d2ff168eb9179d4a0f42c0976f0005a03f3))
+
+- Per-user NetBox tokens for the HTTP transport (token passthrough)
+  ([#198](https://github.com/netboxlabs/netbox-mcp-server/pull/198),
+  [`f7807d2`](https://github.com/netboxlabs/netbox-mcp-server/commit/f7807d2ff168eb9179d4a0f42c0976f0005a03f3))
+
+- Publish to PyPI ([#148](https://github.com/netboxlabs/netbox-mcp-server/pull/148),
+  [`79f8044`](https://github.com/netboxlabs/netbox-mcp-server/commit/79f804400f4e79900f0addc6e03335c03e5589dd))
+
+### Refactoring
+
+- Drop client IP forwarding, cache TTL setting and testbed
+  ([#198](https://github.com/netboxlabs/netbox-mcp-server/pull/198),
+  [`f7807d2`](https://github.com/netboxlabs/netbox-mcp-server/commit/f7807d2ff168eb9179d4a0f42c0976f0005a03f3))
+
+
 ## v1.2.3 (2026-11-18)
 
 ### Bug Fixes
