@@ -11,13 +11,28 @@ def _block(prefix, family=4, vrf=None):
     return {"family": family, "prefix": prefix, "vrf": vrf}
 
 
+def _out(prefix, family=4):
+    """Expected output: empty vrf dropped (token efficiency)."""
+    return {"family": family, "prefix": prefix}
+
+
+@patch("netbox_mcp_server.server.netbox")
+def test_vrf_object_is_slimmed_to_id_and_name(mock_netbox):
+    vrf = {"id": 854, "url": "u", "display": "X", "name": "X", "rd": None, "description": "d"}
+    mock_netbox.get.return_value = [_block("10.9.0.0/24", vrf=vrf)]
+
+    result = netbox_get_available_prefixes(parent_id=1, prefix_length=26, limit=1)
+
+    assert result == [{"family": 4, "prefix": "10.9.0.0/26", "vrf": {"id": 854, "name": "X"}}]
+
+
 @patch("netbox_mcp_server.server.netbox")
 def test_returns_blocks_as_reported_truncated_to_limit(mock_netbox):
     mock_netbox.get.return_value = [_block("10.0.4.0/22"), _block("10.0.16.0/20")]
 
     result = netbox_get_available_prefixes(parent_id=42, limit=1)
 
-    assert result == [_block("10.0.4.0/22")]
+    assert result == [_out("10.0.4.0/22")]
     mock_netbox.get.assert_called_once()
     assert mock_netbox.get.call_args.args[0] == "ipam/prefixes/42/available-prefixes"
 
@@ -29,9 +44,9 @@ def test_prefix_length_subdivides_blocks(mock_netbox):
     result = netbox_get_available_prefixes(parent_id=42, prefix_length=26, limit=3)
 
     assert result == [
-        _block("10.0.4.0/26"),
-        _block("10.0.4.64/26"),
-        _block("10.0.4.128/26"),
+        _out("10.0.4.0/26"),
+        _out("10.0.4.64/26"),
+        _out("10.0.4.128/26"),
     ]
 
 
@@ -41,7 +56,7 @@ def test_prefix_length_drops_small_blocks_and_continues(mock_netbox):
 
     result = netbox_get_available_prefixes(parent_id=1, prefix_length=26, limit=5)
 
-    assert result == [_block("10.0.1.0/26"), _block("10.0.1.64/26")]
+    assert result == [_out("10.0.1.0/26"), _out("10.0.1.64/26")]
 
 
 @patch("netbox_mcp_server.server.netbox")

@@ -1011,8 +1011,15 @@ def netbox_get_available_prefixes(
         fallback_endpoint=f"{fallback}/{parent_id}/available-prefixes" if fallback else None,
     )
 
+    def slim(block: dict) -> dict:
+        # token-efficiency: the VRF object repeats per block; id + name is enough
+        vrf = block.get("vrf")
+        return compact(
+            {**block, "vrf": {k: vrf[k] for k in ("id", "name") if k in vrf} if vrf else None}
+        )
+
     if prefix_length is None:
-        return blocks[:limit]
+        return [slim(b) for b in blocks[:limit]]
 
     results: list[dict] = []
     for block in blocks:
@@ -1022,7 +1029,9 @@ def netbox_get_available_prefixes(
         remaining = limit - len(results)
         for subnet in islice(network.subnets(new_prefix=prefix_length), remaining):
             results.append(
-                {"family": block.get("family"), "prefix": str(subnet), "vrf": block.get("vrf")}
+                slim(
+                    {"family": block.get("family"), "prefix": str(subnet), "vrf": block.get("vrf")}
+                )
             )
         if len(results) >= limit:
             break
