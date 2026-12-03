@@ -692,7 +692,9 @@ def netbox_get_objects(
             params["ordering"] = ordering
 
     # Make API call
-    page = compact_page(get_netbox_client().get(endpoint, params=params, fallback_endpoint=fallback))
+    page = compact_page(
+        get_netbox_client().get(endpoint, params=params, fallback_endpoint=fallback)
+    )
     if fields and any("." in field for field in fields):
         page["results"] = [select_fields(obj, fields) for obj in page["results"]]
     return page
@@ -753,7 +755,9 @@ def netbox_get_object_by_id(
     if brief:
         params["brief"] = "1"
 
-    obj = compact(get_netbox_client().get(full_endpoint, params=params, fallback_endpoint=full_fallback))
+    obj = compact(
+        get_netbox_client().get(full_endpoint, params=params, fallback_endpoint=full_fallback)
+    )
     if fields and any("." in field for field in fields):
         obj = select_fields(obj, fields)
     return obj
